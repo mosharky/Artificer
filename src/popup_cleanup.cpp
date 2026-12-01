@@ -69,6 +69,7 @@ struct Layout {
 Layout g_layout;
 anvil::HookOf<sym::popup_destructor> g_destructor;
 decltype(sym::popup_delete)::Pointer g_delete = nullptr;
+const AnvilGameService* g_game = nullptr;  // anvil-game: whether a session runs
 
 std::mutex g_mutex;
 std::unordered_map<Addr, int> g_popups;  // live controller -> checks in a row it looked closed
@@ -93,10 +94,14 @@ void Track(Addr popup) {
 // Main thread, after a frame.
 void Check() {
     if (!cfg::clean_closed_popups.get()) return;
+    // Only while a game runs. At the main menu and the other front-end screens
+    // root+0x1E00 is not null but holds an object without the session's lists:
+    // its +0x4C0 is not a list head, and walking it crashed the game.
+    if (g_game->session(nullptr) == 0) return;
     const Layout& l = g_layout;
     const Addr root = At<Addr>(l.root);
     const Addr session = root ? At<Addr>(root + l.session) : 0;
-    if (session == 0) return;  // no game running: nothing is deleted from the menu
+    if (session == 0) return;
 
     // Controllers the game still points to: open pop-ups, and those log entries hold.
     std::unordered_set<Addr> held;
@@ -152,6 +157,10 @@ void Check() {
 }  // namespace
 
 void StartPopupCleanup(const anvil::Host& host) {
+    g_game = host.service<AnvilGameService>(ANVIL_GAME_SERVICE, ANVIL_GAME_SERVICE_VERSION);
+    if (g_game == nullptr) {
+        throw anvil::Error(ANVIL_ERROR_UNSUPPORTED, "anvil-game's service " ANVIL_GAME_SERVICE " v1 is missing");
+    }
     const Addr base = host.game().image_base;
     g_layout.root = base + sym::root_and_date.root;
     g_layout.popup_vtable = base + sym::popup_destructor.vtable;

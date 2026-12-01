@@ -3,10 +3,15 @@
 An [Anvil](https://github.com/happy-dwarf-team/anvil) plugin that keeps Europa Universalis IV
 fast in long sessions.
 
-EU4 never deletes a message pop-up after you close it: it only hides it, and every frame
-still walks through all the hidden ones. After a few hours there are thousands of them
-(4,637 after about 2.5 hours in one test), the game uses more memory and runs slower, and
-only a restart clears them. Artificer deletes closed pop-ups a few seconds after they close.
+EU4 keeps parts of its interface after it is done with them: it hides them, and every
+frame still walks through all the hidden ones. After a few hours there are tens of
+thousands, the game uses more memory and runs slower even while paused, and only a restart
+clears them. Artificer deletes two kinds:
+
+- message pop-ups you closed (4,637 after about 2.5 hours in one test), a few seconds
+  after they close;
+- the province view's modifier icons (68,829 after 3 hours of play in another), as soon as
+  the view stops showing them.
 
 ## Requirements
 
@@ -26,8 +31,9 @@ Download `artificer-<version>.zip` from the
 | Setting | Default | What it does |
 | --- | --- | --- |
 | Delete closed message pop-ups | on | Deletes closed message pop-ups. Applies at once. |
+| Delete stale province modifier icons | on | Deletes the modifier icons the province view no longer shows. Applies at once. |
 
-Change it in the Anvil overlay (Ctrl+Shift+F12) or in Anvil Manager.
+Change them in the Anvil overlay (Ctrl+Shift+F12) or in Anvil Manager.
 
 Artificer changes no game files and does not affect gameplay, so the checksum stays the
 same and ironman achievements stay available.
@@ -51,7 +57,9 @@ After changing `symbols.toml`, configure with `-DEU4_EXE=<path to eu4.exe>`, bui
 
 ## More
 
-- [docs/popup-leak.md](docs/popup-leak.md): how the leak works, with the game addresses.
+- [docs/popup-leak.md](docs/popup-leak.md) and
+  [docs/modifier-icon-leak.md](docs/modifier-icon-leak.md): how the leaks work, with the
+  game addresses.
 - [CONTRIBUTING.md](CONTRIBUTING.md): pull requests, commit titles and releases.
 
 ## License
