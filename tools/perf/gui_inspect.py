@@ -105,19 +105,58 @@ class Game:
         return None, None
 
 
+def widget_counts(game):
+    """The registry summed up: widgets by class vtable (RVA), windows by name, class and
+    visibility, and the totals. Reads each widget's header once, so a registry of
+    100 000 widgets takes a second or two; the game should be paused."""
+    _, widgets = game.registry()
+    by_class, windows = collections.Counter(), collections.Counter()
+    hidden = dead = 0
+    for w in widgets:
+        head = game.bytes(w, 0xC6)
+        if len(head) < 0xC6:
+            continue
+        vt = game.rva(struct.unpack_from("<Q", head, 0)[0])
+        is_dead, visible = head[0xC4], head[0xC5]
+        by_class[f"{vt:#x}"] += 1
+        hidden += not visible
+        dead += bool(is_dead)
+        if vt in WINDOW_VTABLES:
+            name = game.string(w + WINDOW_NAME) or game.string(game.q(w + 0xB0) + 0x10) or "?"
+            state = "dead" if is_dead else ("visible" if visible else "hidden")
+            windows[f"{name}|{WINDOW_VTABLES[vt]}|{state}"] += 1
+    return {"widgets": len(widgets), "hidden": hidden, "dead": dead,
+            "by_class": dict(by_class.most_common()), "windows": dict(windows.most_common())}
+
+
+def eu4_pid():
+    """The process id of the running eu4.exe, or None."""
+    import subprocess
+    out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq eu4.exe", "/FO", "CSV", "/NH"],
+                         capture_output=True, text=True).stdout
+    parts = out.split(",")
+    return int(parts[1].strip('"')) if len(parts) > 1 else None
+
+
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--pid", type=int, help="eu4.exe process id (default: the running one)")
+    parser.add_argument("--json", help="write widget_counts() to this file and stop")
     parser.add_argument("--name", help="window name to look at in detail, e.g. DefaultPopup")
     parser.add_argument("--refs", type=int, default=0, help="scan memory for pointers to this many of them")
     args = parser.parse_args(argv)
-    pid = args.pid
+    pid = args.pid or eu4_pid()
     if pid is None:
-        import subprocess
-        out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq eu4.exe", "/FO", "CSV", "/NH"],
-                             capture_output=True, text=True).stdout
-        pid = int(out.split(",")[1].strip('"'))
+        print("eu4.exe is not running", file=sys.stderr)
+        return 1
     game = Game(pid)
+    if args.json:
+        import json
+        counts = widget_counts(game)
+        with open(args.json, "w") as f:
+            json.dump(counts, f, indent=1)
+        print(f"{counts['widgets']} widgets, {counts['hidden']} hidden; wrote {args.json}")
+        return 0
     mgr, widgets = game.registry()
     by_class, windows, selected = collections.Counter(), collections.Counter(), []
     for w in widgets:

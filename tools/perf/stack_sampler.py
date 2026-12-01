@@ -4,7 +4,9 @@ Every 1/hz seconds each thread that used CPU recently is suspended just long eno
 to copy its registers and stack, then resumed; dbghelp walks the copy. Samples are
 taken on wall-clock time, so waits show up too (as the wait function and its
 callers). Only time while the game runs (unpaused) counts, and the game dates at the
-start and end give the cost per game day.
+start and end give the cost per game day. With --paused, only time while the game is
+paused counts, and the frames drawn in that time give the cost per frame; sampling
+stops early if the game is unpaused.
 
 Frames in eu4.exe are named by the start of their function (from the exe's .pdata),
 frames elsewhere by dbghelp (exports) or module+offset. The output JSON holds per
@@ -12,6 +14,7 @@ thread: samples, CPU seconds, and leaf ("self") and inclusive counts per functio
 plus folded stacks for a flame graph.
 
     python stack_sampler.py --seconds 60 --out runs/prof-fresh
+    python stack_sampler.py --paused --seconds 20 --out runs/paused-fresh
 """
 import argparse
 import bisect
@@ -324,12 +327,16 @@ class Sampler:
 
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--seconds", type=float, default=60, help="unpaused seconds to sample (default 60)")
+    parser.add_argument("--seconds", type=float, default=60,
+                        help="seconds to sample while the game runs, or with --paused while it is paused (default 60)")
+    parser.add_argument("--paused", action="store_true", help="profile the paused game: the cost per frame")
     parser.add_argument("--hz", type=float, default=50, help="samples per second of the main thread (default 50)")
     parser.add_argument("--worker-every", type=int, default=10,
                         help="sample the other busy threads every Nth round (default 10)")
     parser.add_argument("--busy", type=float, default=0.05, help="CPU share that makes a thread busy (default 0.05)")
     parser.add_argument("--wait", type=float, default=600, help="seconds to wait for the game to run (default 600)")
+    parser.add_argument("--max-wall", type=float, default=0,
+                        help="stop after this many wall-clock seconds even if less was sampled (default: no limit)")
     parser.add_argument("--out", required=True, help="output path without extension")
     parser.add_argument("--tongs", default=str(DEFAULT_TONGS))
     args = parser.parse_args(argv)
@@ -356,9 +363,9 @@ def main(argv):
 
     threading.Thread(target=watch, daemon=True).start()
     deadline = time.monotonic() + args.wait
-    while live["paused"]:
+    while live["paused"] != args.paused:
         if time.monotonic() > deadline:
-            print("the game never ran", file=sys.stderr)
+            print("the game never paused" if args.paused else "the game never ran", file=sys.stderr)
             return 1
         time.sleep(0.05)
 
@@ -369,10 +376,21 @@ def main(argv):
     last_busy_check = time.monotonic()
     for t in threads.values():
         t.active = True  # the first second samples every thread, then only the busy ones
-    tick = previous = time.monotonic()
+    interrupted = False
+    main_thread = threads.get(main_tid)
+    main_cpu0 = main_thread.cpu() if main_thread else 0
+    # outer_total, not outer_since: another client's `frames` (play_log.py) resets outer_since
+    frames_before = game.call("frames") if args.paused else {}
+    tick = previous = sampling_began = time.monotonic()
     while running < args.seconds:
         now = time.monotonic()
-        if not live["paused"]:
+        if args.max_wall and now - sampling_began > args.max_wall:
+            break
+        sampling = live["paused"] == args.paused
+        if args.paused and not sampling:
+            interrupted = True  # frames drawn while running would muddle the cost per frame
+            break
+        if sampling:
             running += now - previous
         previous = now
         if now - last_busy_check >= 1.0:
@@ -381,7 +399,7 @@ def main(argv):
                 t.active = (cpu - t.last_cpu) / (now - last_busy_check) >= args.busy or t.tid == main_tid
                 t.last_cpu = cpu
             last_busy_check = now
-        if not live["paused"]:
+        if sampling:
             rounds += 1
             begin = time.perf_counter()
             for t in threads.values():
@@ -406,10 +424,19 @@ def main(argv):
             time.sleep(delay)
         else:
             tick = time.monotonic()
+    frames = game.call("frames") if args.paused else {}
     end_date = live["date"]
     stop.set()
     days = day_number(end_date) - day_number(start_date)
+    frame_count = frames.get("outer_total", 0) - frames_before.get("outer_total", 0)
+    main_cpu = main_thread.cpu() - main_cpu0 if main_thread else 0
     result = {
+        "mode": "paused" if args.paused else "running", "interrupted": interrupted,
+        "frames": frame_count if args.paused else None,
+        "fps": round(frame_count / running, 1) if args.paused and running else None,
+        "ms_per_frame": round(running * 1000 / frame_count, 3) if args.paused and frame_count else None,
+        "main_cpu_ms_per_frame": round(main_cpu * 1000 / frame_count, 3) if args.paused and frame_count else None,
+        "longest_gap_ms": frames.get("longest_gap_ms"),
         "pid": state["pid"], "start_date": start_date, "end_date": end_date, "game_days": days,
         "running_s": round(running, 2), "ms_per_day": round(running * 1000 / days, 2) if days else None,
         "hz": args.hz, "worker_every": args.worker_every, "rounds": rounds, "sampler_busy_s": round(walk_s, 2),
@@ -426,8 +453,14 @@ def main(argv):
         for key, v in stats.items():
             for stack, n in v["folded"].items():
                 f.write(f"{key};{stack} {n}\n")
-    print(f"{start_date} -> {end_date}: {days} days in {running:.1f} s = {result['ms_per_day']} ms/day; "
-          f"{rounds} rounds, sampler busy {walk_s:.1f} s; wrote {out.with_suffix('.json')}")
+    if args.paused:
+        print(f"paused at {start_date}: {frame_count} frames in {running:.1f} s = {result['fps']} fps, "
+              f"{result['ms_per_frame']} ms/frame (main thread CPU {result['main_cpu_ms_per_frame']} ms)"
+              f"{'; INTERRUPTED: the game was unpaused' if interrupted else ''}; "
+              f"{rounds} rounds, sampler busy {walk_s:.1f} s; wrote {out.with_suffix('.json')}")
+    else:
+        print(f"{start_date} -> {end_date}: {days} days in {running:.1f} s = {result['ms_per_day']} ms/day; "
+              f"{rounds} rounds, sampler busy {walk_s:.1f} s; wrote {out.with_suffix('.json')}")
     for key, v in sorted(stats.items(), key=lambda kv: -kv[1]["samples"])[:6]:
         top = ", ".join(f"{n} {c * 100 // v['samples']}%" for n, c in v["self"].most_common(4))
         print(f"  {key}: {v['samples']} samples; self {top}")
