@@ -100,6 +100,7 @@ note = "message log entry: marks its pop-up controller (+0x130) finished through
 rva = 0x1547910
 bytes = "48 8B 41 D0 48 83 C1 D0 48 FF A0 30 01 00 00"
 memory = "code"
+signature = "void (void* widget)"
 values.full_object = { at = 3, size = 1 }
 note = "window widget slot 0x78 (Destroy): moves to the full object (widget - 0x30) and jumps to its slot 0x130"
 
@@ -116,3 +117,73 @@ bytes = "40 57 48 83 EC 30 C6 81 C5 00 00 00 01"
 memory = "code"
 values.visible = { at = 8, size = 4 }
 note = "dialog show: sets the widget's visible byte (+0xC5)"
+
+# --- The GUI manager and window names (the same instructions Tongs reads) ---
+
+[symbol.gui_manager_store]
+rva = 0x14E8904
+bytes = "48 89 35 E5 0B E6 00"
+memory = "code"
+values.manager = { at = 3, rip_relative = 7 }
+note = "GUI manager constructor: stores itself to the global GUI manager pointer"
+
+[symbol.widget_registry]
+rva = 0x14E9E16
+bytes = "48 8B BE 10 01 00 00 48 8B 86 18 01 00 00"
+memory = "code"
+values.begin = { at = 3, size = 4 }
+values.end = { at = 10, size = 4 }
+note = "GUI update: the registry of every live widget, std::vector<widget*> at manager+0x110 / +0x118"
+
+[symbol.window_vtable]
+rva = 0x1543FF4
+bytes = "48 8D 05 D5 E9 84 00 48 89 01"
+memory = "code"
+values.vtable = { at = 3, rip_relative = 7 }
+note = "windowType constructor: stores the class's vtable (the one at the widget pointer)"
+
+[symbol.window_name_slot]
+rva = 0x154AD60
+bytes = "48 8D 81 28 0A 00 00 48 83 78 18 10 48 8B D0 72 03 48 8B 10 80 3A 00 75 0E 48 8B 89 B0 00 00 00 48 8B 01 48 FF 60 40 C3"
+memory = "code"
+values.override = { at = 3, size = 4 }
+values.definition = { at = 28, size = 4 }
+note = "windowType slot 0xA0 (name): the window's own std::string name at +0xA28 when set, else its .gui definition's (+0xB0, slot 0x40)"
+
+[symbol.type_name_slot]
+rva = 0x9A920
+bytes = "48 8D 41 10 C3"
+memory = "code"
+values.head = { at = 3, size = 1 }
+note = "returns this+0x10: a .gui definition's name (slot 0x40), and an item list object's head (slot 0x58)"
+
+# --- Overlapping elements boxes: the province view's modifier icons are their items ---
+
+[symbol.overlapping_box_vtable]
+rva = 0x163CD07
+bytes = "48 8D 05 02 7C 76 00 48 89 06"
+memory = "code"
+values.vtable = { at = 3, rip_relative = 7 }
+note = "OverlappingElementsBoxType constructor: stores the class's vtable"
+
+[symbol.overlapping_box_find_child]
+rva = 0x163D540
+bytes = """
+48 89 5C 24 08 57 48 83 EC 20 48 81 C1 F0 00 00 00 48 8B FA 48 8B 01 FF 50 58 48 8B 58 08 48 85
+DB 74 58 0F 1F 40 00 66 0F 1F 84 00 00 00 00 00 48 8B 03 48 8B 48 40 48 8B 41 30 48 83 C1 30
+FF 90 A0 00 00 00 48 83 7F 18 10 48 8B D7 72 03 48 8B 17 48 83 78 18 10 4C 8B 40 10 72 03 48 8B
+00 4C 3B 47 10 75 0C 48 8B C8 E8 A2 80 3F 00 85 C0 74 16 48 8B 5B 08 48 85 DB 75 B5
+"""
+memory = "code"
+values.list_object = { at = 13, size = 4 }
+values.list_slot = { at = 25, size = 1 }
+values.first = { at = 29, size = 1 }
+values.item_window = { at = 54, size = 1 }
+values.next = { at = 117, size = 1 }
+note = "OverlappingElementsBoxType find child: the item list object at +0xF0, its slot 0x58 gives the list, first node at list+0x8; node {item, next +0x8}; the item holds its window's full object at +0x40"
+
+[symbol.item_list_head_slot]
+rva = 0x1D90370
+memory = "read"
+points_to = 0x9A920
+note = "slot 0x58 of the item list object's vtable (0x1D90318) is type_name_slot: the list is at list object+0x10"
